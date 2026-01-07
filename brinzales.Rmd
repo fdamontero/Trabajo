@@ -1,0 +1,892 @@
+---
+title: "Brinzales_tepual_abierto"
+author: "FM"
+date: "`r Sys.Date()`"
+output:
+  pdf_document:
+    latex_engine: xelatex  # Más compatible que pdflatex
+---
+
+## 1. Introducción
+
+La parcela de brinzales instalada en noviembre 2024 en "Tepual abierto" tiene brinzales de tepu (*Metrosideros stipularis*) con crecimiento multifustal. Dichos grupos multifustales suelen ser muy densos (sobre 30 fustes en algunos casos) en donde no se pudo medir las coordenadas (enchapar) cada brinzal.\
+El problema recide en que para analizar los datos espacialmente, y para una posterior medición del ingreso de nuevos individuos, es necesario que cada tallo tenga su propio eje de coordenadas.
+
+Para poder asignarle coordenadas a dichos fustes, partimos de las siguientes bases:
+
+-   Los fustes sin coordenadas son sólo aquellos que pertenecen a un grupo o "sprout".
+
+-   Cada grupo comparte un identificador particular dentro de la parcela (R1, R2, R3, ......., R76).
+
+-   Los fustes sin coordenadas tienen una extensión espacial limitada (no al azar).
+
+En este trabajo buscamos:
+
+-   Integrar coordenadas de fustes que falten en uno o más cuadrantes.
+
+-   **Simular coordenadas faltantes únicamente cuando la geometría observada lo permite**, y visualizar la estructura espacial conjunta mediante **elipses de dispersión**.
+
+-   El objetivo no es reconstruir posiciones exactas, sino generar ubicaciones espacialmente plausibles que conserven la estructura observada del grupo.
+
+## 2. Lectura y exploración de datos:
+
+```{r message=FALSE, warning=FALSE}
+library(readxl)
+library(dplyr)
+library(purrr)
+library(tibble)
+library(ggplot2)
+library(MASS)
+
+data <- read_excel(
+"//172.16.100.210/datos lab/DATAPROJECTS/ParcelasPermanentes/1_data_raw/brinzales/EBSD_abierto/census_database2025_sap1.xlsx",
+sheet = "census_database2025_sap"
+)
+
+```
+
+```{r warning=FALSE, include=FALSE}
+data <- data %>%
+mutate(
+x = as.numeric(x),
+y = as.numeric(y),
+x = ifelse(x == -999, NA, x),
+y = ifelse(y == -999, NA, y)
+)
+```
+
+## 3. Definición del sistema espacial general (36 cuadrantes)
+
+Los 36 cuadrantes forman una grilla regular de 6 × 6, cada uno de **500 × 500 cm**. se asignan posiciones manualmente a esta sub-grilla para efectos de los calculos.
+
+```{r}
+grid_quadrants <- tribble(
+~quadrant, ~col, ~row,
+"H40",1,6,"I40",2,6,"J40",3,6,"K40",4,6,"L40",5,6,"M40",6,6,
+"H39",1,5,"I39",2,5,"J39",3,5,"K39",4,5,"L39",5,5,"M39",6,5,
+"H38",1,4,"I38",2,4,"J38",3,4,"K38",4,4,"L38",5,4,"M38",6,4,
+"H37",1,3,"I37",2,3,"J37",3,3,"K37",4,3,"L37",5,3,"M37",6,3,
+"H36",1,2,"I36",2,2,"J36",3,2,"K36",4,2,"L36",5,2,"M36",6,2,
+"H35",1,1,"I35",2,1,"J35",3,1,"K35",4,1,"L35",5,1,"M35",6,1
+)
+
+```
+
+## 4. Conversión de las coordenadas de cuadrante a coordenadas generales
+
+Las coordenadas locales se proyectan a un sistema continuo:
+
+```{r}
+data2 <- data %>%
+left_join(grid_quadrants, by = "quadrant") %>%
+mutate(
+x_global = x + (col - 1) * 500,
+y_global = y + (row - 1) * 500
+)
+
+```
+
+A la fecha, existen distintos tipos de condiciones de los datos de terreno, específicamente se dividió cada uno de los grupos de Srpout en 4 categorías:
+
+1.  "**rebrote_completo**", donde cada fuste tiene su coordenada específica, tomada en terreno (#16)
+2.  "**faltan_datos**", una, dos o más coordenadas representantes de un grupo, sin especificar bordes o centro (#41)
+3.  "**para_rellenar**", al menos dos o más coordenadas tomadas en terreno, especificando si es el centro o son bordes de un grupo (#18).
+4.  "**sin_rebrote**", otros árboles sin rebrotes.
+
+```{r echo=FALSE, message=FALSE, warning=FALSE}
+
+# Definir una paleta de colores fija para mi 
+paleta_fija <- c(
+  "rebrote_completo" = "#33a02c",   # Verde
+  "faltan_datos" = "#e31a1c",       # Rojo
+  "para_rellenar" = "#1f78b4",    # Azul
+  "sin_rebrote" = "#C8E6C9",         # Naranja
+  "simulated" = "#6BAED6"            # Azul claro
+)
+
+ggplot(
+  data2,
+  aes(x_global, y_global, color = categoria)
+) +
+  geom_point(size = 1.6, alpha = 0.8) +
+  coord_fixed() +
+  theme_minimal() +
+  labs(
+    title = "Proyección espacial grilla brinzales (sin simulación)",
+    color = "Categoría"
+  ) +
+  scale_color_manual(values = paleta_fija)
+
+```
+
+También es útil observar cuántos datos por grupo o "Sprout" se tomaron:\
+
+```{r echo=FALSE, message=FALSE, warning=FALSE}
+ggplot(
+  data2,
+  aes(x_global, y_global, color = sprout)
+) +
+  geom_point(size = 1.6, alpha = 0.8) +
+  coord_fixed() +
+  theme_minimal() +
+  labs(
+    title = "Proyección espacial grilla (rebrotes en color)",
+    color = NULL  # Esto quita el título de la leyenda
+  ) +
+  theme(
+    plot.title = element_text(hjust = 0)  # Alinea el título a la izquierda
+  )
+```
+
+## 5. Fundamento matemático de la proyección elíptica
+
+La proyección espacial (de los brinzales sin coordenadas) se realizó **por cada grupo multifustal o "sprout"(R1, R2, .... R76)**. Para esto, se usan las coordenadas globales o a nivel de grilla:
+
+-   x_global → coordenada X en la grilla (cm)
+
+-   y_global → coordenada Y en la grilla (cm)
+
+#### 5.1. Se calcula el **centroide**:
+
+Para cada `sprout`, se calcula el centroide ($u$) espacial a partir de los fustes **observados**:
+
+$\mu = \begin{pmatrix} \bar{x}_{\text{global}} \\ \bar{y}_{\text{global}} \end{pmatrix}$
+
+en donde:
+
+$\bar{x}_{\text{global}} = \frac{1}{n}\sum_{i=1}^n x_{\text{global},i}$
+
+$\bar{y}_{\text{global}} = \frac{1}{n}\sum_{i=1}^n y_{\text{global},i}$
+
+y,
+
+-   $n$ es el numero total de coordenadas por grupo
+-   $x_{\text{global},i}$ es la i-ésima observación de la coordenada x
+-   $y_{\text{global},i}$ es la i-ésima observación de la coordenada y
+
+En codigo usamos: "center \<- colMeans(coords)"
+
+#### 5.2. Se estima la **matriz de covarianza**:
+
+La dispersión y orientación del grupo se describen mediante una matriz de covarianza ( en donde se define el alargamiento del grupo, su orientación principal y la relación espacial entre los ejes x e y):
+
+La matriz de varianzas-covarianzas ($\Sigma$) se define como:
+
+$\Sigma = \begin{pmatrix}
+\text{Var}(x_{\text{global}}) & \text{Cov}(x_{\text{global}}, y_{\text{global}}) \\
+\text{Cov}(x_{\text{global}}, y_{\text{global}}) & \text{Var}(y_{\text{global}})
+\end{pmatrix}$
+
+Donde:
+
+-   $\sigma_x^2 = \text{Var}(x_{\text{global}})$ es la varianza de x
+-   $\sigma_y^2 = \text{Var}(y_{\text{global}})$ es la varianza de y
+-   $\sigma_{xy} = \text{Cov}(x_{\text{global}}, y_{\text{global}})$ es la covarianza entre x e y
+
+En R se calcula como : "cov_mat \<- cov(coords)"
+
+#### 5.3. Se definen los límites de cada grupo con su forma específica
+
+Para cada fuste observado se calcula la distancia de Mahalanobis (esta distancia mide qué tan lejos está cada punto del centro del grupo, considerando su geometría y no solo distancia euclidiana). La distancia de Mahalanobis $D_i^2$ para la observación $i$-ésima se calcula como:
+
+$D_i^2 = (\mathbf{x}_i - \boldsymbol{\mu})^T \Sigma^{-1} (\mathbf{x}_i - \boldsymbol{\mu})$
+
+Donde: - $\mathbf{x}_i = \begin{pmatrix} x_{\text{global},i} \\ y_{\text{global},i} \end{pmatrix}$ es el vector de observaciones para el fuste $i$ - $\boldsymbol{\mu} = \begin{pmatrix} \bar{x}_{\text{global}} \\ \bar{y}_{\text{global}} \end{pmatrix}$ es el vector de medias globales - $\Sigma^{-1}$ es la inversa de la matriz de varianzas-covarianzas.
+
+\
+En R esto se calcula como: "d_obs \<- mahalanobis(coords, center, cov_mat)"
+
+#### 5.4. La simulación se restringe al **máximo radio elíptico observado**:
+
+El límite máximo del grupo se define como: $D_{\text{max}}^2 = \max(D_{\text{obs}}^2)$
+
+Donde: - $D_{\text{obs}}^2$ es el conjunto de todas las distancias de Mahalanobis observadas - $\max(\cdot)$ denota el valor máximo de un conjunto
+
+La simulación de nuevos puntos se restringe estrictamente a:
+
+$D^2 \leq D_{\text{max}}^2$
+
+De esta forma, no se generan coordenadas fuera del soporte espacial observado del grupo multifustal.
+
+Interpretación geométrica - Esta condición implica que los puntos simulados deben satisfacer:
+
+$(\mathbf{x} - \boldsymbol{\mu})^T \Sigma^{-1} (\mathbf{x} - \boldsymbol{\mu}) \leq D_{\text{max}}^2$
+
+Donde: - $\mathbf{x}$ es el vector de coordenadas del punto simulado - $\boldsymbol{\mu}$ es el centroide del grupo - $\Sigma$ es la matriz de varianzas-covarianzas
+
+Región de aceptación - La restricción define una región elíptica centrada en $\boldsymbol{\mu}$:
+
+$\{\mathbf{x} \in \mathbb{R}^p : (\mathbf{x} - \boldsymbol{\mu})^T \Sigma^{-1} (\mathbf{x} - \boldsymbol{\mu}) \leq D_{\text{max}}^2\}$
+
+Esta región contiene todos los puntos cuyo estadístico de Mahalanobis no excede el valor máximo observado en la muestra original.
+
+En R esto se calcula como "d_max \<- max(d_obs)".
+
+## 6) Función de la simulación restringida
+
+En resumen, lo que hacemos es definir el centroide de un elipse a partir de los puntos registados (al menos 3), luego se calcula una matriz de covarianza, que indica la forma y orientación del grupo. Finalmente, la distancia de Mahalanobis respeta la geometría propia de cada grupo multifustal, para poder proyectar los datos dentro de la forma estimada.
+
+```{r}
+simulate_points_ellipse <- function(n, coords) {
+  
+  # Necesita al menos 3 puntos
+  if (nrow(coords) < 3) return(NULL)
+  
+  cov_mat <- cov(coords)
+  
+  # Covarianza singular
+  if (det(cov_mat) <= 0) return(NULL)
+  
+  center <- colMeans(coords)
+  
+  d_obs <- mahalanobis(coords, center, cov_mat)
+  d_max <- max(d_obs)
+  
+  sim_all <- MASS::mvrnorm(
+    n = n * 30, #Se genera un número mayor de puntos candidatos para asegurar una muestra suficiente dentro de la región elíptica observada
+    mu = center,
+    Sigma = cov_mat
+  ) %>%
+    as_tibble() %>%
+    setNames(c("x", "y"))
+  
+  d_sim <- mahalanobis(sim_all, center, cov_mat)
+  
+  sim <- sim_all[d_sim <= d_max, ]
+  
+  if (nrow(sim) < n) return(NULL)
+  
+  sim %>% slice_head(n = n)
+}
+```
+
+## 7) Aplicación de la simulación por grupo
+
+Solo se aplica a categoria == "para_rellenar" (los grupos con al menos 3 ejes definidos). Por otro lado, grupos con geometría lineal o insuficiente **no se simulan.**
+
+```{r}
+data_filled <- data2 %>%
+group_by(sprout) %>%
+group_modify(~ {
+
+df <- .x
+
+if (!("para_rellenar" %in% df$categoria)) {
+  df$coord_source <- "observed"
+  return(df)
+}
+
+obs <- df %>% filter(!is.na(x_global), !is.na(y_global))
+missing <- df %>% filter(is.na(x_global) | is.na(y_global))
+
+if (nrow(obs) < 3 || nrow(missing) == 0) {
+  df$coord_source <- ifelse(is.na(df$x_global), "missing", "observed")
+  return(df)
+}
+
+sim <- simulate_points_ellipse(
+  n = nrow(missing),
+  coords = obs %>% dplyr::select(x_global, y_global)
+)
+
+if (is.null(sim)) {
+  df$coord_source <- ifelse(is.na(df$x_global), "missing", "observed")
+  return(df)
+}
+
+df[df$x_global %>% is.na(), c("x_global", "y_global")] <- sim
+df$coord_source <- ifelse(is.na(df$x), "simulated", "observed")
+
+df
+
+}) %>%
+ungroup()
+
+
+data_filled <- data_filled %>%
+  mutate(
+    categoria_plot = ifelse(coord_source == "simulated",
+                            "simulated",
+                            ifelse(is.na(categoria), "NA", categoria))
+  )
+
+```
+
+### 7.2) Identificamos grupos no simulados :
+
+-   grupos con geometría insuficiente
+-   grupos con estructura lineal (covarianza singular)
+-   grupos sin puntos faltantes (todos tienen coordenadas)
+
+```{r echo=FALSE}
+
+fill_sprout <- function(df) {
+
+  # Caso 1: no requiere relleno
+  if (!("para_rellenar" %in% df$categoria)) {
+    df$coord_source <- "observed"
+    df$sim_status <- "no_requiere_simulacion"
+    return(df)
+  }
+
+  obs <- df %>% filter(!is.na(x_global), !is.na(y_global))
+  missing <- df %>% filter(is.na(x_global) | is.na(y_global))
+
+  # Caso 2: muy pocos puntos observados
+  if (nrow(obs) < 3) {
+    df$coord_source <- ifelse(is.na(df$x_global), "missing", "observed")
+    df$sim_status <- "no_simulado_pocos_puntos"
+    return(df)
+  }
+
+  # Caso 3: no hay puntos faltantes
+  if (nrow(missing) == 0) {
+    df$coord_source <- "observed"
+    df$sim_status <- "no_simulado_sin_faltantes"
+    return(df)
+  }
+
+  sim <- simulate_points_ellipse(
+    n = nrow(missing),
+    coords = obs %>% dplyr::select(x_global, y_global)
+  )
+
+  # Caso 4: covarianza inválida
+  if (is.null(sim)) {
+    df$coord_source <- ifelse(is.na(df$x_global), "missing", "observed")
+    df$sim_status <- "no_simulado_covarianza_singular"
+    return(df)
+  }
+
+  # Caso exitoso
+  df[df$x_global %>% is.na(), c("x_global", "y_global")] <- sim
+  df$coord_source <- ifelse(is.na(df$x), "simulated", "observed")
+  df$sim_status <- "simulado_exitosamente"
+
+  df
+}
+
+
+data_filled1 <- data2 %>%
+  group_by(sprout) %>%
+  group_modify(~ fill_sprout(.x)) %>%
+  ungroup()
+
+tabla_no_simulados <- data_filled1 %>%
+  filter(sim_status %in% c(
+    "no_simulado_pocos_puntos",
+    "no_simulado_sin_faltantes",
+    "no_simulado_covarianza_singular"
+  )) %>%
+  distinct(sprout, sim_status) %>%
+  arrange(sim_status, sprout)
+
+table(tabla_no_simulados)
+```
+
+## 8) Visualización con elipses por grupo
+
+A continuación se puede observar la forma proyectada para cada grupo multifustal, en donde se proyectarán los árboles dentro de un perímetro definido y acotado a la forma descrita:
+
+```{r echo=FALSE, message=FALSE, warning=FALSE}
+ggplot(data_filled,
+       aes(x_global, y_global)) +
+  
+  # puntos
+  geom_point(aes(color = categoria_plot),
+             size = 1.6, alpha = 0.8) +
+  
+  # elipses por sprout (solo si hay ≥3 puntos observados)
+  stat_ellipse(
+    data = filter(data_filled, categoria_plot == "para_rellenar"),
+    aes(group = sprout),
+    type = "norm",
+    level = 0.68,
+    color = "grey30",
+    linewidth = 0.3
+  ) +
+  
+  coord_fixed() +
+  theme_minimal() +
+  labs(
+    title = "Proyección espacial conjunta (36 cuadrantes)",
+    color = "Categoría"
+  ) +
+  scale_color_manual(values = paleta_fija)
+
+```
+
+En particular, la siguiente imagen se enfoca en los grupos específicos donde estamos simulando las coordenadas:
+
+```{r echo=FALSE, message=FALSE, warning=FALSE}
+centroides_rellenar <- data_filled %>%
+  filter(
+    categoria_plot == "para_rellenar",
+    !is.na(x_global),
+    !is.na(y_global)
+  ) %>%
+  group_by(sprout) %>%
+  summarise(
+    x_cent = mean(x_global),
+    y_cent = mean(y_global),
+    .groups = "drop"
+  )
+
+ggplot(
+  filter(data_filled, sprout %in% centroides_rellenar$sprout),
+  aes(x_global, y_global)
+) +
+  geom_point(aes(color = categoria_plot), size = 2) +
+  stat_ellipse(
+    aes(group = sprout),
+    linewidth = 0.7,
+    alpha = 0.3
+  ) +
+  geom_text(
+    data = centroides_rellenar,
+    aes(x = x_cent, y = y_cent, label = sprout),
+    size = 3,
+    fontface = "bold",
+    color = "black"
+  ) +
+  coord_fixed() +
+  theme_minimal() +
+  labs(
+    color = "Categoría",
+    title = "Grupos multifustales (etiquetas solo para 'rellenar')"
+  ) +
+  scale_color_manual(values = paleta_fija)
+
+
+
+```
+
+## 9) Reproyección de coordenadas globales a locales por cuadrante.
+
+```{r echo=FALSE, message=FALSE, warning=FALSE}
+library(dplyr)
+
+data_local <- data_filled %>%
+  mutate(
+    x_local = x_global - (col - 1) * 500,
+    y_local = y_global - (row - 1) * 500,
+    x_local = as.numeric(x_local),
+    y_local = as.numeric(y_local),
+  )
+
+
+```
+
+Al revisar este punto, vemos que al reproyectar las coordenadas, muchas de estas "salen" de sus respectivos cuadrantes (x\>500 o y\>500):
+
+```{r echo=FALSE}
+resumen_x <- summary(data_local$x_local)
+print("Resumen valores de x_local:")
+print(resumen_x)
+
+resumen_y <- summary(data_local$y_local)
+print("Resumen valores de y_local:")
+print(resumen_y)
+
+```
+
+## 10) Primera corrección: Reproyectar fustes dentro de los propios cuadrantes.
+
+Las siguientes correcciones son muy relevantes ya que la información de la ubicación específica de un fuste sin coordenadas viene de terreno, son datos fidedignos en donde se describió en qué cuadrante específico estaba.\
+Se dividió este paso en dos, primero re-proyectar los cuadrantes que salían de su propio cuadrante, y para aquellos grupos que estaban en dos cuadrantes diferentes, se indica que deben permanecer dentro del cuadrante que su linea indica.
+
+### 10.1. Identificar grupos que están sólo en uno o en más cuadrantes.
+
+```{r}
+sprout_quad_info <- data_local %>%
+  filter(!is.na(sprout)) %>%
+  group_by(sprout) %>%
+  summarise(
+    n_quad = n_distinct(quadrant),
+    .groups = "drop"
+  )
+
+# Luego hacemos el join y asignamos el valor por defecto para NA
+data_local <- data_local %>%
+  left_join(sprout_quad_info, by = "sprout") %>%
+  mutate(
+    n_quad = case_when(
+      is.na(sprout) ~ 1L,           # Cuando sprout es NA
+      is.na(n_quad) ~ 1L,           # Cuando sprout existe pero no está en el grupo
+      TRUE ~ n_quad                  # En otros casos
+    )
+  )
+
+```
+
+### 10.2. Función para reproyecta los puntos que estaban fuera de rango (0 - 500).
+
+Esta función conserva la dirección respecto al centroide, trunca la distancia para entrar al cuadrante, no "rebota" ni mueve arbitrariamente el punto.
+
+```{r}
+reproject_to_quadrant <- function(x, y, x_cent, y_cent) {
+  
+  # vector desde el centroide
+  vx <- x - x_cent
+  vy <- y - y_cent
+  
+  # factores de escala para cada borde
+  tx <- ifelse(vx > 0, (500 - x_cent) / vx,
+               ifelse(vx < 0, (0 - x_cent) / vx, Inf))
+  
+  ty <- ifelse(vy > 0, (500 - y_cent) / vy,
+               ifelse(vy < 0, (0 - y_cent) / vy, Inf))
+  
+  # usar el factor más restrictivo
+  t <- min(tx, ty, 1, na.rm = TRUE)
+  
+  x_new <- x_cent + t * vx
+  y_new <- y_cent + t * vy
+  
+  c(x_new, y_new)
+}
+
+```
+
+#### 10.2.1. Corrección para grupos que están en sólo un cuadrante:
+
+En estos casos, la elipse representa dispersión local, y ningún punto puede salir del cuadrante.
+
+```{r}
+data_local <- data_local %>%
+  group_by(sprout) %>%
+  group_modify(~ {
+    
+    df <- .x
+    
+    # solo grupos unicuad
+    if (unique(df$n_quad) != 1) return(df)
+    
+    # centroide del grupo (en coords locales)
+    cent <- df %>%
+      filter(!is.na(x_local), !is.na(y_local)) %>%
+      summarise(
+        x_cent = mean(x_local),
+        y_cent = mean(y_local)
+      )
+    
+    # corregir solo puntos simulados fuera del rango
+    idx <- which(
+      df$coord_source == "simulated" &
+      (df$x_local < 0 | df$x_local > 500 |
+       df$y_local < 0 | df$y_local > 500)
+    )
+    
+    if (length(idx) == 0) return(df)
+    
+    for (i in idx) {
+      new_xy <- reproject_to_quadrant(
+        x = df$x_local[i],
+        y = df$y_local[i],
+        x_cent = cent$x_cent,
+        y_cent = cent$y_cent
+      )
+      
+      df$x_local[i] <- new_xy[1]
+      df$y_local[i] <- new_xy[2]
+    }
+    
+    df
+  }) %>%
+  ungroup()
+
+```
+
+#### 10.2.1. Corrección para grupos que están en más de un cuadrante:
+
+Cada punto debe permanecer dentro del cuadrante indicado en la fila, sin excepción. *No se usa el centroide global del grupo*, solo límites administrativos.
+
+```{r}
+data_local <- data_local %>%
+  mutate(
+    x_local = ifelse(
+      coord_source == "simulated",
+      pmin(pmax(x_local, 0), 500),
+      x_local
+    ),
+    y_local = ifelse(
+      coord_source == "simulated",
+      pmin(pmax(y_local, 0), 500),
+      y_local
+    )
+  )
+
+```
+
+### 10.3 Reconstruir coordenadas globales y volver a graficar:
+
+```{r}
+data_local <- data_local %>%
+  mutate(
+    x_global_corr = x_local + (col - 1) * 500,
+    y_global_corr = y_local + (row - 1) * 500
+  )
+
+```
+
+```{r echo=FALSE, message=FALSE, warning=FALSE}
+ggplot(data_local,
+       aes(x_global_corr, y_global_corr)) +
+  
+  # puntos
+  geom_point(aes(color = categoria_plot),
+             size = 1.6, alpha = 0.8) +
+  
+  # elipses por sprout (solo si hay ≥3 puntos observados)
+  stat_ellipse(
+    data = filter(data_local, categoria_plot == "para_rellenar"),
+    aes(group = sprout),
+    type = "norm",
+    level = 0.68,
+    color = "grey30",
+    linewidth = 0.3
+  ) +
+  
+  coord_fixed() +
+  theme_minimal() +
+  labs(
+    title = "Proyección espacial conjunta (36 cuadrantes)",
+    color = "Categoría"
+  )+
+  scale_color_manual(values = paleta_fija)
+```
+
+También chequeamos si funcionó:
+
+```{r}
+resumen_x <- summary(data_local$x_local)
+print("Resumen valores de x_local:")
+print(resumen_x)
+
+resumen_y <- summary(data_local$y_local)
+print("Resumen valores de y_local:")
+print(resumen_y)
+```
+
+### 10.4. Chequear cuadrantes específicos:
+
+Primero chequeamos los grupos específicos en donde se simuló:\
+
+```{r echo=FALSE, message=FALSE, warning=FALSE}
+centroides_rellenar <- data_local %>%
+  filter(
+    categoria_plot == "para_rellenar",
+    !is.na(x_global_corr),
+    !is.na(y_global_corr)
+  ) %>%
+  group_by(sprout) %>%
+  summarise(
+    x_cent = mean(x_global_corr),
+    y_cent = mean(y_global_corr),
+    .groups = "drop"
+  )
+
+ggplot(
+  filter(data_local, sprout %in% centroides_rellenar$sprout),
+  aes(x_global_corr, y_global_corr)
+) +
+  geom_point(aes(color = categoria_plot), size = 2) +
+  stat_ellipse(
+    aes(group = sprout),
+    linewidth = 0.7,
+    alpha = 0.3
+  ) +
+  geom_text(
+    data = centroides_rellenar,
+    aes(x = x_cent, y = y_cent, label = sprout),
+    size = 3,
+    fontface = "bold",
+    color = "black"
+  ) +
+  coord_fixed() +
+  theme_minimal() +
+  labs(
+    color = "Categoría",
+    title = "Grupos multifustales con coord. corregidas"
+  ) +
+  scale_color_manual(values = paleta_fija)
+```
+
+Luego algunos de los cuadrantes que se ven con conflicto (dos ejemplos):
+
+En este ejemplo en M38, hay dos grupos que quedaron bien definidos, mientras que el sector superior derecho no logran definirse bien los grupos, generando una proyección desordenada. También hay tres puntos tomados en linea, en donde no se logra proyectar bien la forma circular.
+
+```{r echo=FALSE, message=FALSE, warning=FALSE}
+quad_sel <- "M38"
+
+# Calcular centroides SOLO para el cuadrante seleccionado
+centroides_rellenar <- data_local %>%
+  filter(
+    quadrant == quad_sel,  # ¡IMPORTANTE! Filtrar por el mismo cuadrante
+    categoria_plot == "para_rellenar",
+    !is.na(x_local),      # Usar x_local en lugar de x_global_corr
+    !is.na(y_local)       # Usar y_local en lugar de y_global_corr
+  ) %>%
+  group_by(sprout) %>%
+  summarise(
+    x_cent = mean(x_local),  # Calcular centroide en coordenadas locales
+    y_cent = mean(y_local),  # Calcular centroide en coordenadas locales
+    .groups = "drop"
+  )
+
+# Crear el gráfico
+ggplot(
+  filter(data_local, quadrant == quad_sel),
+  aes(x_local, y_local, color = categoria_plot)
+) +
+  # Elipses por sprout
+  stat_ellipse(
+    data = filter(data_local, quadrant == quad_sel, categoria_plot == "para_rellenar"),
+    aes(group = sprout),
+    type = "norm",
+    level = 0.7,
+    color = "grey30",
+    linewidth = 0.3
+  ) +
+  geom_point(size = 2) +
+  # Etiquetas de centroides - SOLO si hay datos en este cuadrante
+  {
+    if(nrow(centroides_rellenar) > 0) {
+      geom_text(
+        data = centroides_rellenar,
+        aes(x = x_cent, y = y_cent, label = sprout),
+        size = 3,
+        fontface = "bold",
+        color = "black",
+        inherit.aes = FALSE  # Importante: no heredar aes del gráfico principal
+      )
+    }
+  } +
+  coord_fixed() +
+  scale_x_continuous(limits = c(0, 500)) +
+  scale_y_continuous(limits = c(0, 500)) +
+  theme_minimal() +
+  labs(
+    title = paste("Detalle cuadrante", quad_sel),
+    color = "Categoría"
+  ) +
+  scale_color_manual(values = paleta_fija)
+
+```
+
+En este caso, en K37 se tomaron datos en dos cuadrantes diferentes, pero la mayoría de los brinzales estaban dentro de este cuadrante, en el cual faltaron más puntos para simular la forma mejor.
+
+```{r echo=FALSE, message=FALSE, warning=FALSE}
+quad_sel <- "K37"
+
+# Calcular centroides SOLO para el cuadrante seleccionado
+centroides_rellenar <- data_local %>%
+  filter(
+    quadrant == quad_sel,  # ¡IMPORTANTE! Filtrar por el mismo cuadrante
+    categoria_plot == "para_rellenar",
+    !is.na(x_local),      # Usar x_local en lugar de x_global_corr
+    !is.na(y_local)       # Usar y_local en lugar de y_global_corr
+  ) %>%
+  group_by(sprout) %>%
+  summarise(
+    x_cent = mean(x_local),  # Calcular centroide en coordenadas locales
+    y_cent = mean(y_local),  # Calcular centroide en coordenadas locales
+    .groups = "drop"
+  )
+
+# Crear el gráfico
+ggplot(
+  filter(data_local, quadrant == quad_sel),
+  aes(x_local, y_local, color = categoria_plot)
+) +
+  # Elipses por sprout
+  stat_ellipse(
+    data = filter(data_local, quadrant == quad_sel, categoria_plot == "para_rellenar"),
+    aes(group = sprout),
+    type = "norm",
+    level = 0.7,
+    color = "grey30",
+    linewidth = 0.3
+  ) +
+  geom_point(size = 2) +
+  # Etiquetas de centroides - SOLO si hay datos en este cuadrante
+  {
+    if(nrow(centroides_rellenar) > 0) {
+      geom_text(
+        data = centroides_rellenar,
+        aes(x = x_cent, y = y_cent, label = sprout),
+        size = 3,
+        fontface = "bold",
+        color = "black",
+        inherit.aes = FALSE  # Importante: no heredar aes del gráfico principal
+      )
+    }
+  } +
+  coord_fixed() +
+  scale_x_continuous(limits = c(0, 500)) +
+  scale_y_continuous(limits = c(0, 500)) +
+  theme_minimal() +
+  labs(
+    title = paste("Detalle cuadrante", quad_sel),
+    color = "Categoría"
+  ) +
+  scale_color_manual(values = paleta_fija)
+
+
+```
+
+## 11) Escribir la tabla hasta este punto
+
+Este es el primer intento de la proyección, que nos permite generar una nueva planilla con coordenadas asignadas en los distintos rebrotes grupales:
+
+```{r echo=FALSE, message=FALSE, warning=FALSE}
+library(dplyr)
+
+# Ordenar las filas primero por quadrant, luego por sprout, dbh y treeID
+data_local1 <- data_local %>%
+  arrange(
+    quadrant,          # Orden alfabético/número de cuadrante
+    sprout,            # Orden alfabético/número de sprout
+    treeID,            # Orden por ID de árbol
+    desc(as.numeric(dbh)),               # Orden por diámetro             
+  ) %>%
+  # Ahora reordenar las columnas
+  dplyr::select(
+    # Primer grupo (19 columnas iniciales)
+    quadrant, tag, stemID, treeID, IDSpp, sprout, recruited,
+    x, y, dbh, condition, observed_height, shape, damage,
+    hom, observation, ExactDate, censusID, categoria,
+    # Columnas adicionales al final
+    categoria_plot, x_local, y_local, n_quad, x_global_corr, y_global_corr
+  ) %>%
+  # Convertir coordenadas a enteros
+  mutate(
+    across(c(x, y, x_local, y_local, x_global_corr, y_global_corr),
+           ~ as.integer(round(as.numeric(.), 0))),
+    n_quad = as.integer(n_quad),
+    censusID = as.integer(censusID)
+  )
+
+
+# 3. Verificar la estructura resultante
+str(data_local1)
+
+# 4. Mostrar las primeras filas para verificar
+head(data_local1)
+
+
+#guardamos
+library(readr)
+
+write.table(
+  data_local1,
+  "//172.16.100.210/datos lab/DATAPROJECTS/ParcelasPermanentes/1_data_raw/brinzales/EBSD_abierto/census_database2025_sap2.csv",
+  sep = ",",          # Separador punto y coma
+  dec = ".",          # Decimal coma (estilo europeo)
+  row.names = FALSE,  # Sin números de fila
+  col.names = TRUE,   # Con nombres de columna
+  na = "",            # NA como vacío
+  fileEncoding = "UTF-8",  # Codificación
+  quote = TRUE        # Entrecomillar textos
+)
+```
